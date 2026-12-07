@@ -92,7 +92,7 @@ jobs:
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          GODOT_ANDROID_KEYSTORE_RELEASE_USER: isodraw
+          GODOT_ANDROID_KEYSTORE_RELEASE_USER: aierthyia
         run: |
           set -euo pipefail
 
