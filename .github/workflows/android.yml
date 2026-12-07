@@ -20,11 +20,95 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Verify project files
+        run: |
+          set -euo pipefail
+
+          test -f project.godot
+          test -f main.tscn
+          test -f main.gd
+          test -f map_canvas.gd
+          test -f export_presets.cfg
+          test -f icon.png
+
+          grep -Fq 'textures/vram_compression/import_etc2_astc=true' project.godot
+
+          echo "Project configuration passed."
+
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
+      - name: Verify signing credentials
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is missing."
+            exit 1
+          fi
+
+          if [ -z "$KS_PASSWORD" ]; then
+            echo "::error::ANDROID_KEYSTORE_PASSWORD is missing."
+            exit 1
+          fi
+
+          KEYSTORE="$RUNNER_TEMP/isodraw.keystore"
+
+          umask 077
+
+          if ! printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"; then
+            echo "::error::Invalid Base64 keystore."
+            exit 1
+          fi
+
+          chmod 600 "$KEYSTORE"
+
+          if ! listing=$(keytool \
+            -J-Duser.language=en \
+            -J-Duser.country=US \
+            -list -v \
+            -keystore "$KEYSTORE" \
+            -storepass:env KS_PASSWORD); then
+
+            echo "::error::Cannot open keystore. Check the keystore password."
+            exit 1
+          fi
+
+          mapfile -t aliases < <(
+            printf '%s\n' "$listing" |
+            awk '/^Alias name: / { alias=substr($0,13) } /^Entry type: PrivateKeyEntry/ { print alias }'
+          )
+
+          if [ "${#aliases[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one private signing key."
+            exit 1
+          fi
+
+          ALIAS="${aliases[0]}"
+
+          echo "Detected signing alias: $ALIAS"
+
+          if ! keytool -certreq \
+            -keystore "$KEYSTORE" \
+            -alias "$ALIAS" \
+            -storepass:env KS_PASSWORD \
+            -keypass:env KS_PASSWORD \
+            -file "$RUNNER_TEMP/isodraw-check.csr"; then
+
+            echo "::error::Private key password is invalid."
+            exit 1
+          fi
+
+          printf 'GODOT_ANDROID_KEYSTORE_RELEASE_PATH=%s\n' "$KEYSTORE" >> "$GITHUB_ENV"
+          printf 'GODOT_ANDROID_KEYSTORE_RELEASE_USER=%s\n' "$ALIAS" >> "$GITHUB_ENV"
+
+          echo "Signing credentials verified successfully."
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
@@ -41,36 +125,44 @@ jobs:
             "cmake;3.10.2.4988404" \
             "ndk;28.1.13356709"
 
+      - name: Verify Android SDK
+        run: |
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          test -x "$ANDROID_HOME/build-tools/35.0.1/apksigner"
+
+          echo "Android SDK verified."
+
       - name: Install Godot and templates
         run: |
           set -euo pipefail
 
           url="https://github.com/godotengine/godot-builds/releases/download/$GODOT_TAG"
 
-          curl -fL "$url/Godot_v${GODOT_TAG}_linux.x86_64.zip" -o /tmp/godot.zip
+          curl -fL --retry 3 \
+            "$url/Godot_v${GODOT_TAG}_linux.x86_64.zip" \
+            -o /tmp/godot.zip
 
           unzip -q /tmp/godot.zip -d /tmp/godot-bin
 
-          sudo install -m 755 /tmp/godot-bin/Godot_v${GODOT_TAG}_linux.x86_64 /usr/local/bin/godot
+          sudo install -m 755 \
+            /tmp/godot-bin/Godot_v${GODOT_TAG}_linux.x86_64 \
+            /usr/local/bin/godot
 
-          curl -fL "$url/Godot_v${GODOT_TAG}_export_templates.tpz" -o /tmp/templates.zip
+          curl -fL --retry 3 \
+            "$url/Godot_v${GODOT_TAG}_export_templates.tpz" \
+            -o /tmp/templates.zip
 
-          unzip -q /tmp/templates.zip -d /tmp/godot-templates
+          unzip -q /tmp/templates.zip \
+            -d /tmp/godot-templates
 
           mkdir -p "$HOME/.local/share/godot/export_templates/4.7.stable"
 
-          cp -r /tmp/godot-templates/templates/. "$HOME/.local/share/godot/export_templates/4.7.stable/"
+          cp -r /tmp/godot-templates/templates/. \
+            "$HOME/.local/share/godot/export_templates/4.7.stable/"
 
-      - name: Verify project files
-        run: |
-          pwd
-          ls -la
+          godot --version
 
-          test -f project.godot
-          test -f main.tscn
-          test -f main.gd
-          test -f map_canvas.gd
-          test -f export_presets.cfg
+          test -f "$HOME/.local/share/godot/export_templates/4.7.stable/android_release.apk"
 
       - name: Import project
         run: |
@@ -90,20 +182,9 @@ jobs:
 
       - name: Build signed APK
         env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          GODOT_ANDROID_KEYSTORE_RELEASE_USER: aierthyia
         run: |
           set -euo pipefail
-
-          test -n "$KEYSTORE_BASE64"
-          test -n "$GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD"
-
-          export GODOT_ANDROID_KEYSTORE_RELEASE_PATH="$RUNNER_TEMP/isodraw.keystore"
-
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$GODOT_ANDROID_KEYSTORE_RELEASE_PATH"
-
-          chmod 600 "$GODOT_ANDROID_KEYSTORE_RELEASE_PATH"
 
           mkdir -p build/android
 
@@ -113,8 +194,16 @@ jobs:
 
           test -s build/android/IsoDraw.apk
 
-          "$ANDROID_HOME/build-tools/35.0.1/apksigner" verify \
-            build/android/IsoDraw.apk
+      - name: Verify APK signature
+        run: |
+          set -euo pipefail
+
+          "$ANDROID_HOME/build-tools/35.0.1/apksigner" \
+            verify --verbose build/android/IsoDraw.apk
+
+          ls -lh build/android/IsoDraw.apk
+
+          echo "IsoDraw APK verified successfully."
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
@@ -123,7 +212,8 @@ jobs:
           path: IsoDraw_Publishing_Source/build/android/IsoDraw.apk
           if-no-files-found: error
 
-      - name: Remove temporary signing key
+      - name: Remove temporary signing files
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/isodraw.keystore"
+          rm -f "$RUNNER_TEMP/isodraw-check.csr"
