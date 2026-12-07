@@ -11,6 +11,9 @@ permissions:
 jobs:
   desktop-web:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: IsoDraw_Publishing_Source
     env:
       GODOT_TAG: 4.7-stable
     steps:
