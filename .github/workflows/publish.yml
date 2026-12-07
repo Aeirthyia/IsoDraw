@@ -11,11 +11,14 @@ permissions:
 jobs:
   desktop-web:
     runs-on: ubuntu-latest
+
     defaults:
       run:
         working-directory: IsoDraw_Publishing_Source
+
     env:
       GODOT_TAG: 4.7-stable
+
     steps:
       - uses: actions/checkout@v4
 
@@ -23,50 +26,78 @@ jobs:
         run: |
           set -euo pipefail
           url="https://github.com/godotengine/godot-builds/releases/download/$GODOT_TAG"
+
           curl -fL "$url/Godot_v${GODOT_TAG}_linux.x86_64.zip" -o /tmp/godot.zip
           unzip -q /tmp/godot.zip -d /tmp/godot-bin
           sudo install -m 755 /tmp/godot-bin/Godot_v${GODOT_TAG}_linux.x86_64 /usr/local/bin/godot
+
           curl -fL "$url/Godot_v${GODOT_TAG}_export_templates.tpz" -o /tmp/templates.zip
           unzip -q /tmp/templates.zip -d /tmp/godot-templates
+
           mkdir -p "$HOME/.local/share/godot/export_templates/4.7.stable"
           cp -r /tmp/godot-templates/templates/. "$HOME/.local/share/godot/export_templates/4.7.stable/"
 
+      - name: Verify project files
+        run: |
+          pwd
+          ls -la
+          test -f project.godot
+          test -f main.tscn
+          test -f main.gd
+          test -f map_canvas.gd
+          test -f export_presets.cfg
+
       - name: Import project
-        run: godot --headless --editor --path . --import
+        run: |
+          godot --headless --editor --path . --import
 
       - name: Build desktop and web
         run: |
+          set -euo pipefail
+
           mkdir -p build/linux build/windows build/web dist
+
           godot --headless --path . --export-release Linux "$PWD/build/linux/IsoDraw.x86_64"
+
           godot --headless --path . --export-release Windows "$PWD/build/windows/IsoDraw.exe"
+
           godot --headless --path . --export-release Web "$PWD/build/web/index.html"
+
           test -s build/linux/IsoDraw.x86_64
           test -s build/windows/IsoDraw.exe
           test -s build/web/index.html
+
           chmod +x build/linux/IsoDraw.x86_64
+
           (cd build/linux && zip -r ../../dist/IsoDraw-Linux-x64.zip .)
           (cd build/windows && zip -r ../../dist/IsoDraw-Windows-x64.zip .)
+
           touch build/web/.nojekyll
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload desktop applications
+        uses: actions/upload-artifact@v4
         with:
           name: desktop-downloads
-          path: dist/*.zip
+          path: IsoDraw_Publishing_Source/dist/*.zip
           if-no-files-found: error
 
-      - uses: actions/upload-pages-artifact@v3
+      - name: Upload website
+        uses: actions/upload-pages-artifact@v3
         with:
-          path: build/web
+          path: IsoDraw_Publishing_Source/build/web
 
   pages:
     needs: desktop-web
     runs-on: ubuntu-latest
+
     permissions:
       pages: write
       id-token: write
+
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
+
     steps:
       - name: Deploy web editor
         id: deployment
@@ -76,8 +107,10 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: desktop-web
     runs-on: ubuntu-latest
+
     permissions:
       contents: write
+
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -88,4 +121,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" dist/*.zip --title "IsoDraw $GITHUB_REF_NAME" --generate-notes
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.zip \
+            --title "IsoDraw $GITHUB_REF_NAME" \
+            --generate-notes
