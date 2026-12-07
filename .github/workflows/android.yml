@@ -27,12 +27,15 @@ jobs:
           java-version: '17'
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
 
       - name: Install Android packages
         run: |
-          sdkmanager \
+          sdkmanager --sdk_root="$ANDROID_HOME" \
             "platform-tools" \
+            "cmdline-tools;latest" \
             "platforms;android-35" \
             "build-tools;35.0.1" \
             "cmake;3.10.2.4988404" \
@@ -41,21 +44,37 @@ jobs:
       - name: Install Godot and templates
         run: |
           set -euo pipefail
+
           url="https://github.com/godotengine/godot-builds/releases/download/$GODOT_TAG"
 
           curl -fL "$url/Godot_v${GODOT_TAG}_linux.x86_64.zip" -o /tmp/godot.zip
+
           unzip -q /tmp/godot.zip -d /tmp/godot-bin
 
           sudo install -m 755 /tmp/godot-bin/Godot_v${GODOT_TAG}_linux.x86_64 /usr/local/bin/godot
 
           curl -fL "$url/Godot_v${GODOT_TAG}_export_templates.tpz" -o /tmp/templates.zip
+
           unzip -q /tmp/templates.zip -d /tmp/godot-templates
 
           mkdir -p "$HOME/.local/share/godot/export_templates/4.7.stable"
+
           cp -r /tmp/godot-templates/templates/. "$HOME/.local/share/godot/export_templates/4.7.stable/"
 
+      - name: Verify project files
+        run: |
+          pwd
+          ls -la
+
+          test -f project.godot
+          test -f main.tscn
+          test -f main.gd
+          test -f map_canvas.gd
+          test -f export_presets.cfg
+
       - name: Import project
-        run: godot --headless --editor --path . --import
+        run: |
+          godot --headless --editor --path . --import
 
       - name: Configure Godot Android settings
         run: |
@@ -94,7 +113,8 @@ jobs:
 
           test -s build/android/IsoDraw.apk
 
-          "$ANDROID_HOME/build-tools/35.0.1/apksigner" verify build/android/IsoDraw.apk
+          "$ANDROID_HOME/build-tools/35.0.1/apksigner" verify \
+            build/android/IsoDraw.apk
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
@@ -102,3 +122,8 @@ jobs:
           name: IsoDraw-Android
           path: IsoDraw_Publishing_Source/build/android/IsoDraw.apk
           if-no-files-found: error
+
+      - name: Remove temporary signing key
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/isodraw.keystore"
